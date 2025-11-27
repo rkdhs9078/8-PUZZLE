@@ -1,0 +1,453 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <title>MAX7219 아두이노 연동 A* 알고리즘 8-퍼즐 구현</title>
+  <style>
+    body { background-color:#2f2f2f; color:white; font-family:sans-serif; text-align:center; padding:20px; min-height:100vh; overflow-y:auto; }
+    html { height:100%; }
+    #gameWrapper { display:flex; justify-content:center; gap:50px; flex-wrap:wrap; overflow-x:auto; max-width:100%; }
+    .puzzleContainer { width:300px; height:300px; display:grid; grid-template-columns:repeat(3,1fr); grid-template-rows:repeat(3,1fr); gap:2px; margin:10px auto; border:2px solid white; }
+    .tile { font-size:32px; font-weight:bold; display:flex; justify-content:center; align-items:center; cursor:default; user-select:none; border:1px solid rgba(255,255,255,0.2); color:black; }
+    .aiTile { background-color:#90ee90 !important; }
+    .moved  { background-color:#90ee90 !important; }
+    .empty  { background-color:#333 !important; color:transparent; }
+    .side { width:300px; }
+    button { padding:10px 15px; margin:10px 6px; font-size:16px; border-radius:10px; border:0; cursor:pointer; }
+    button:disabled { opacity:0.5; cursor:not-allowed; }
+    #moveLog { text-align:left; font-size:18px; margin-top:20px; max-height:320px; overflow-y:auto; border:1px solid white; padding:10px; white-space:pre-line; }
+    .highlight { color:#00ff00; font-weight:bold; }
+    #serialStatus { font-size:14px; margin-top:6px; opacity:0.85; }
+
+    #hud, #treeWrap, #pathWrap { text-align:left; border:1px solid #fff; padding:12px; border-radius:8px; margin-top:10px; background:#202020; }
+    #treeControls, #pathControls { display:flex; gap:8px; align-items:center; margin-bottom:8px; flex-wrap:wrap; }
+    .chip { display:inline-block; font-size:11px; padding:2px 8px; border-radius:999px; background:#333; margin-right:4px; }
+    details.treeStep, details.pathStep { border:1px solid #555; border-radius:6px; margin:6px 0; background:#111; }
+    details.treeStep > summary, details.pathStep > summary { cursor:pointer; padding:6px 10px; font-weight:600; list-style:none; }
+    details.treeStep[open] > summary, details.pathStep[open] > summary { background:#1f1f1f; }
+    .treeBoards, .pathBoards { display:flex; gap:10px; flex-wrap:wrap; padding:8px 10px; }
+    .mini { display:grid; grid-template-columns:repeat(3,18px); gap:1px; background:#0e0e0e; padding:3px; border-radius:4px; }
+    .mini div { width:18px; height:18px; font-size:10px; display:flex; align-items:center; justify-content:center; background:#444; border-radius:2px; }
+    .mini .empty { background:#222; }
+    .miniGrid { display:grid; grid-template-columns: repeat(auto-fill, minmax(56px, 1fr)); gap:8px; }
+    #treeWrap, #pathWrap { display:flex; flex-direction:column; max-height:70vh; overflow:hidden; }
+    #tree, #pathTree { overflow:auto; -webkit-overflow-scrolling: touch; flex:1 1 auto; min-height:0; border-top:1px solid #333; padding-top:8px; }
+  </style>
+</head>
+<body>
+  <h1>MAX7219 아두이노 연동 A* 알고리즘 8-퍼즐 구현</h1>
+
+  <div>
+    <button id="shuffleBtn">보드 섞기</button>
+    <button id="solveBtn">자동 풀이</button>
+    <button id="restoreBtn">보드 복원(연습 모드)</button>
+  </div>
+
+  <div style="margin-top: 8px;">
+    <button id="connectBtn">아두이노 연결</button>
+    <button id="disconnectBtn" disabled>연결 해제</button>
+    <div id="serialStatus">상태: 미연결</div>
+    <div style="font-size:13px; opacity:0.8; margin-top:4px;">* Chrome/Edge에서 HTTPS 또는 localhost에서 동작합니다. (Web Serial API)</div>
+  </div>
+
+  <div id="gameWrapper">
+    <div class="side">
+      <h3>퍼즐</h3>
+      <div id="aiMoveCount">AI 이동 횟수: -</div>
+      <div id="aiPuzzle" class="puzzleContainer"></div>
+    </div>
+    <div class="side">
+      <h3>이동 기록</h3>
+      <div id="moveLog">[이동 기록 없음]</div>
+    </div>
+    <div class="side" style="width:340px;">
+      <div id="hud">
+        <h4>성능 지표</h4>
+        <div id="stTime">총 시간(ms): -</div>
+        <div id="stNodes">확장 노드 수: -</div>
+        <div id="stLen">경로 길이(이동 수): -</div>
+      </div>
+      <div id="treeWrap">
+        <h4>탐색 트리</h4>
+        <div id="treeControls">
+          <button id="btnExpandAll">모두 펼치기</button>
+          <button id="btnCollapseAll">모두 접기</button>
+        </div>
+        <div id="tree"></div>
+      </div>
+      <div id="pathWrap">
+        <h4>최적 경로 트리</h4>
+        <div id="pathControls">
+          <button id="btnPathExpand">모두 펼치기</button>
+          <button id="btnPathCollapse">모두 접기</button>
+        </div>
+        <div id="pathTree"></div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const aiPuzzle = document.getElementById("aiPuzzle");
+    const aiMoveDisplay = document.getElementById("aiMoveCount");
+    const moveLog = document.getElementById("moveLog");
+    const stTime = document.getElementById('stTime');
+    const stNodes = document.getElementById('stNodes');
+    const stLen = document.getElementById('stLen');
+    const tree = document.getElementById('tree');
+    const btnExpandAll = document.getElementById('btnExpandAll');
+    const btnCollapseAll = document.getElementById('btnCollapseAll');
+    const shuffleBtn = document.getElementById('shuffleBtn');
+    const solveBtn = document.getElementById('solveBtn');
+    const restoreBtn = document.getElementById('restoreBtn');
+    const pathTree = document.getElementById('pathTree');
+    const btnPathExpand = document.getElementById('btnPathExpand');
+    const btnPathCollapse = document.getElementById('btnPathCollapse');
+
+    let aiPieces = [], aiEmpty = 8;
+    let backupState = [];
+    let allowUserControl = false;
+    let movedNumbers = new Set();
+    let moveHistory = [];
+    let AUTO_OPEN_STEPS = 5;
+    let stepIndex = 0;
+    let isSolving = false;
+    let practiceMode = false;
+
+    function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+    function createSortedState() { const s=[]; for(let i=1;i<=8;i++) s.push({id:i}); s.push({id:0}); return s; }
+    function copyState(state){ return state.map(p=>({...p})); }
+    function isAdjacent(i,j){ const[r1,c1]=[Math.floor(i/3),i%3]; const[r2,c2]=[Math.floor(j/3),j%3]; return Math.abs(r1-r2)+Math.abs(c1-c2)===1; }
+    function getValidMoves(ei){ const[r,c]=[Math.floor(ei/3),ei%3]; const d=[[r-1,c],[r+1,c],[r,c-1],[r,c+1]]; return d.filter(([nr,nc])=>nr>=0&&nr<3&&nc>=0&&nc<3).map(([nr,nc])=>nr*3+nc); }
+    function applyMove(stateArr, movedVal){
+      const s = stateArr.slice();
+      const from = s.indexOf(movedVal);
+      const z = s.indexOf(0);
+      [s[from], s[z]] = [s[z], s[from]];
+      return s;
+    }
+
+    function updateMoveLog(){
+      if(moveHistory.length===0){ moveLog.innerHTML="[이동 기록 없음]"; return; }
+      const rows=moveHistory
+        .map((v,i)=>{const txt=`${i+1}. ${v}번 이동`; return i===moveHistory.length-1?`<span class=\\"highlight\\">${txt}</span>`:txt;})
+        .reduce((acc,curr,idx)=>{ if(idx%2===0) acc.push(curr); else acc[acc.length-1]+=' | '+curr; return acc; },[])
+        .map(row=>`<div>${row}</div>`)
+        .join("");
+      moveLog.innerHTML=rows;
+    }
+
+    function redraw(pieces){
+      aiPuzzle.innerHTML="";
+      pieces.forEach((tile,index)=>{
+        const div=document.createElement("div");
+        div.className="tile aiTile";
+        if(tile.id===0){ div.classList.add("empty"); div.textContent=""; }
+        else { div.textContent=tile.id; if(movedNumbers.has(tile.id)) div.classList.add("moved"); }
+        if(allowUserControl && isAdjacent(index,aiEmpty) && tile.id!==0){
+          div.style.cursor="pointer";
+          div.addEventListener("click",()=>{
+            const clicked = aiPieces[index].id;
+            if (practiceMode) {
+              sendToArduino(clicked);
+              [aiPieces[index], aiPieces[aiEmpty]] = [aiPieces[aiEmpty], aiPieces[index]];
+              aiEmpty = index;
+              redraw(aiPieces);
+              return;
+            }
+            movedNumbers.add(clicked);
+            moveHistory.push(clicked);
+            sendToArduino(clicked); // ▶ 이동시 숫자 1글자 전송
+            [aiPieces[index],aiPieces[aiEmpty]]=[aiPieces[aiEmpty],aiPieces[index]];
+            aiEmpty=index;
+            aiMoveDisplay.textContent="사용자 조작 중";
+            updateMoveLog();
+            redraw(aiPieces);
+          });
+        }
+        aiPuzzle.appendChild(div);
+      });
+    }
+
+    function miniBoard(state){
+      const wrap=document.createElement('div'); wrap.className='mini';
+      for(let i=0;i<9;i++){ const v=state[i]; const c=document.createElement('div'); if(v===0) c.classList.add('empty'); else c.textContent=v; wrap.appendChild(c);} return wrap;
+    }
+    function addTreeStep(cur,neighbors){
+      const det=document.createElement('details'); det.className='treeStep'; det.open = stepIndex < AUTO_OPEN_STEPS;
+      const sum=document.createElement('summary'); sum.textContent=`#${++stepIndex} | f=${cur.f} (g=${cur.g}, h=${cur.h}) 후보:${neighbors.length}`; det.appendChild(sum);
+      const row=document.createElement('div'); row.className='treeBoards';
+      const curWrap=document.createElement('div'); curWrap.appendChild(miniBoard(cur.state));
+      const meta=document.createElement('div'); meta.style.alignSelf='center'; meta.style.fontSize='12px'; meta.style.opacity='0.9'; meta.innerHTML=`<span class=\\"chip\\">cur</span> <span class=\\"chip\\">f=${cur.f}</span> <span class=\\"chip\\">g=${cur.g}</span> <span class=\\"chip\\">h=${cur.h}</span>`;
+      row.appendChild(curWrap); row.appendChild(meta);
+      const grid=document.createElement('div'); grid.className='miniGrid'; grid.style.flex='1 1 100%';
+      for(let i=0;i<neighbors.length;i++){
+        const c=neighbors[i];
+        const cell=document.createElement('div');
+        cell.appendChild(miniBoard(c.state));
+        const m=document.createElement('div'); m.style.marginTop='4px'; m.style.fontSize='12px'; m.innerHTML=`<span class=\\"chip\\">f=${c.f}</span> <span class=\\"chip\\">g=${c.g}</span> <span class=\\"chip\\">h=${c.h}</span>`;
+        cell.appendChild(m);
+        grid.appendChild(cell);
+      }
+      row.appendChild(grid);
+      det.appendChild(row);
+      tree.appendChild(det);
+    }
+
+    function clearPathTree(){ pathTree.innerHTML=''; }
+    function renderPathTree(startArr, pathMoves){
+      clearPathTree();
+      const states = [ startArr.slice() ];
+      for(const mv of pathMoves){ states.push(applyMove(states[states.length-1], mv)); }
+      states.forEach((st, idx)=>{
+        const det = document.createElement('details');
+        det.className = 'pathStep';
+        det.open = idx < AUTO_OPEN_STEPS;
+        const sum = document.createElement('summary');
+        if(idx===0){ sum.textContent = `시작 상태`; }
+        else { sum.textContent = `#${idx} 이동: ${pathMoves[idx-1]}번`; }
+        det.appendChild(sum);
+        const row = document.createElement('div'); row.className = 'pathBoards';
+        row.appendChild(miniBoard(st));
+        const meta=document.createElement('div'); meta.style.alignSelf='center'; meta.style.fontSize='12px'; meta.style.opacity='0.9';
+        meta.innerHTML = idx===0 ? `<span class=\\"chip\\">start</span>` : `<span class=\\"chip\\">move=${pathMoves[idx-1]}</span>`;
+        row.appendChild(meta);
+        det.appendChild(row);
+        pathTree.appendChild(det);
+      });
+    }
+
+    function aStarSearch_withTrace(start, goal) {
+      function heuristic(state) {
+        return state.reduce((sum, val, i) => {
+          if (val === 0) return sum;
+          const gi = goal.indexOf(val);
+          const r1 = Math.floor(i/3), c1 = i%3;
+          const r2 = Math.floor(gi/3), c2 = Math.floor(gi%3);
+          return sum + Math.abs(r1 - r2) + Math.abs(c1 - c2);
+        }, 0);
+      }
+      function getNeighbors(state){
+        const res=[]; const empty=state.indexOf(0);
+        for(const ni of getValidMoves(empty)){
+          const n=state.slice(); [n[empty], n[ni]]=[n[ni], n[empty]];
+          res.push({ state:n, moved: state[ni] });
+        }
+        return res;
+      }
+      const open=[{ state:start.slice(), g:0, h:heuristic(start), f:heuristic(start), path:[] }];
+      const seen=new Set(); let expanded=0; tree.innerHTML=''; stepIndex=0;
+      while(open.length){
+        open.sort((a,b)=>a.f-b.f);
+        const cur=open.shift();
+        const key=cur.state.join(',');
+        const neighbors=getNeighbors(cur.state).map(nb=>{
+          const g=cur.g+1, h=heuristic(nb.state);
+          return { state:nb.state, g, h, f:g+h, path: cur.path.concat(nb.moved) };
+        }).sort((a,b)=>a.f-b.f);
+        addTreeStep(cur, neighbors);
+        expanded++;
+        if(key===goal.join(',')) return { path:cur.path, expanded };
+        if(seen.has(key)) continue; seen.add(key);
+        for(const n of neighbors) open.push(n);
+      }
+      return { path:[], expanded };
+    }
+
+    function initGoal(){
+      practiceMode = false;
+      aiPieces = createSortedState();
+      aiEmpty = aiPieces.findIndex(p => p.id === 0);
+      allowUserControl = true;
+      movedNumbers.clear();
+      backupState = copyState(aiPieces);
+      aiMoveDisplay.textContent = 'AI 이동 횟수: 0';
+      redraw(aiPieces);
+      moveHistory = [];
+      updateMoveLog();
+      stTime.textContent = '총 시간(ms): -';
+      stNodes.textContent = '확장 노드 수: -';
+      stLen.textContent = '경로 길이(이동 수): -';
+      tree.innerHTML = '';
+      clearPathTree();
+      stepIndex = 0;
+      isSolving = false; restoreBtn.disabled = false; solveBtn.disabled = false;
+    }
+
+    
+function getStateString(){
+  try {
+    return (aiPieces || []).map(function(p){ return p.id; }).join('');
+  } catch(e) {
+    console.warn('getStateString error', e);
+    return '012345678';
+  }
+}
+async function shufflePieces(){
+      solveBtn.disabled = true;
+      practiceMode = false;
+      aiPieces = createSortedState();
+      let idx = aiPieces.findIndex(p=>p.id===0), prev=-1;
+      for(let i=0;i<60;i++){
+        const cand = getValidMoves(idx).filter(n=>n!==prev);
+        const target = cand[Math.floor(Math.random()*cand.length)];
+        [aiPieces[idx], aiPieces[target]] = [aiPieces[target], aiPieces[idx]];
+        prev = idx; idx = target;
+      }
+      aiEmpty = aiPieces.findIndex(p=>p.id===0);
+      aiMoveDisplay.textContent = `AI 이동 횟수: -`;
+      allowUserControl = true;
+      movedNumbers.clear();
+      redraw(aiPieces);
+      backupState = copyState(aiPieces);
+      moveHistory = [];
+      updateMoveLog();
+      stTime.textContent = '총 시간(ms): -';
+      stNodes.textContent = '확장 노드 수: -';
+      stLen.textContent = '경로 길이(이동 수): -';
+      tree.innerHTML='';
+      clearPathTree();
+      stepIndex=0;
+      isSolving = false; restoreBtn.disabled = false;
+      solveBtn.disabled = false;
+
+      await sendRaw('C'); // 소등
+      const stateStr = aiPieces.map(p=>p.id).join('');
+      await sendRaw('B' + stateStr);
+    }
+
+    async function solveAI(){
+      practiceMode = false;
+      solveBtn.disabled = true;
+
+      aiPieces = copyState(backupState);
+      aiEmpty = aiPieces.findIndex(p => p.id === 0);
+
+      try {
+        await sendRaw('C');                 // 전체 소등
+        await sendRaw('B' + getStateString()); // 9칸 전체 값 동기화
+      } catch(e){ console.warn('sync before solve failed', e); }
+
+      const start = aiPieces.map(p => p.id);
+      const goal  = [1,2,3,4,5,6,7,8,0];
+      if(start.join(',')===goal.join(',')){
+        stTime.textContent = '총 시간(ms): 0';
+        stNodes.textContent = '노드 확장 수: 0';
+        stLen.textContent   = '경로 길이: 0';
+        aiMoveDisplay.textContent = 'AI 이동 횟수: 0';
+        clearPathTree();
+        renderPathTree(start, []);
+        solveBtn.disabled = false;
+        return;
+      }
+
+      const t0 = performance.now();
+      const { path, expanded } = aStarSearch_withTrace(start, goal);
+      const t1 = performance.now();
+      stTime.textContent = '총 시간(ms): ' + Math.round(t1 - t0);
+      stNodes.textContent = '확장 노드 수: ' + expanded;
+      stLen.textContent = '경로 길이(이동 수): ' + path.length;
+      if(path.length===0){ alert('경로를 찾을 수 없습니다.'); clearPathTree(); solveBtn.disabled = false; return; }
+
+      renderPathTree(start, path);
+
+      isSolving = true; restoreBtn.disabled = true;
+      moveHistory = [];
+      aiMoveDisplay.textContent = `AI 이동 횟수: 0`;
+      allowUserControl = false;
+      redraw(aiPieces);
+
+      try{
+        for(let i=0;i<path.length;i++){
+          const movedValue = path[i];
+          const from = aiPieces.findIndex(p => p.id === movedValue);
+          const to   = aiPieces.findIndex(p => p.id === 0);
+          movedNumbers.add(movedValue);
+          moveHistory.push(movedValue);
+          sendToArduino(movedValue);
+          [aiPieces[from], aiPieces[to]] = [aiPieces[to], aiPieces[from]];
+          aiEmpty = from;
+          aiMoveDisplay.textContent = `AI 이동 횟수: ${i + 1}`;
+          updateMoveLog();
+          redraw(aiPieces);
+          await sleep(400);
+        }
+      } finally {
+        isSolving = false; restoreBtn.disabled = false; solveBtn.disabled = false;
+      }
+    }
+
+    function restorePieces(){
+      if (isSolving) return;
+      aiPieces = copyState(backupState);
+      aiEmpty = aiPieces.findIndex(p=>p.id===0);
+      allowUserControl = true;
+      practiceMode = true;
+  try {
+    if (typeof writer !== 'undefined' && writer) {
+      sendRaw('C');
+      sendRaw('B' + getStateString());
+    }
+  } catch(e){ console.warn('restore sync failed', e); }
+  redraw(aiPieces);
+    }
+
+    const connectBtn   = document.getElementById("connectBtn");
+    const disconnectBtn= document.getElementById("disconnectBtn");
+    const serialStatus = document.getElementById("serialStatus");
+    let serialPort = null; let writer = null; const encoder = new TextEncoder();
+
+    function setSerialStatus(text) { serialStatus.textContent = "상태: " + text; }
+
+    async function connectArduino() {
+      if (!('serial' in navigator)) { alert("이 브라우저는 Web Serial API를 지원하지 않습니다. Chrome/Edge 최신버전에서 HTTPS로 접속하세요."); return; }
+      try {
+        serialPort = await navigator.serial.requestPort();
+        await serialPort.open({ baudRate: 9600 });
+        writer = serialPort.writable.getWriter();
+        connectBtn.disabled = true;
+        disconnectBtn.disabled = false;
+        setSerialStatus("연결됨");
+        await writer.write(encoder.encode("HELLO\n")); // 연결 확인
+      } catch (err) {
+        alert("연결 실패: " + err);
+        setSerialStatus("미연결");
+      }
+    }
+
+    async function disconnectArduino() {
+      try {
+        if (writer) { writer.releaseLock(); writer = null; }
+        if (serialPort) { await serialPort.close(); serialPort = null; }
+      } catch (e) {
+        console.warn(e);
+      } finally {
+        connectBtn.disabled = false;
+        disconnectBtn.disabled = true;
+        setSerialStatus("미연결");
+      }
+    }
+
+    async function sendRaw(s) {
+      if (!writer) return;
+      try { await writer.write(encoder.encode(s)); } catch(e){ console.warn(e); }
+    }
+    async function sendToArduino(num) {
+      if (!writer) return;
+      try { await writer.write(encoder.encode(String(num) + "\\n")); } catch(e){ console.warn(e); }
+    }
+
+    shuffleBtn.onclick = shufflePieces;
+    solveBtn.onclick   = solveAI;
+    restoreBtn.onclick = restorePieces;
+    if(btnExpandAll)   btnExpandAll.addEventListener('click', ()=>{ document.querySelectorAll('#tree details.treeStep').forEach(d=> d.open=true); });
+    if(btnCollapseAll) btnCollapseAll.addEventListener('click', ()=>{ document.querySelectorAll('#tree details.treeStep').forEach(d=> d.open=false); });
+    if(btnPathExpand)  btnPathExpand.addEventListener('click', ()=>{ document.querySelectorAll('#pathTree details.pathStep').forEach(d=> d.open=true); });
+    if(btnPathCollapse)btnPathCollapse.addEventListener('click', ()=>{ document.querySelectorAll('#pathTree details.pathStep').forEach(d=> d.open=false); });
+
+    connectBtn.addEventListener("click", connectArduino);
+    disconnectBtn.addEventListener("click", disconnectArduino);
+    window.addEventListener("beforeunload", () => { try{ if (writer) writer.releaseLock(); }catch{} try{ if (serialPort) serialPort.close(); }catch{} });
+    window.addEventListener('DOMContentLoaded', initGoal);
+  </script>
+</body>
+</html>
